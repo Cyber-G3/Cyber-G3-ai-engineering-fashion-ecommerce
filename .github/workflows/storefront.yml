@@ -1,0 +1,104 @@
+name: Storefront checks and Pages
+on:
+  push:
+    branches: [main, feature/storefront]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile Tailwind CSS for production
+        run: |
+          printf '@tailwind base;\n@tailwind components;\n@tailwind utilities;\n' > /tmp/storefront-tailwind.css
+          npx --yes tailwindcss@3.4.17 -i /tmp/storefront-tailwind.css -o storefront.css --content './*.html' --minify
+          python - <<'PY'
+          from pathlib import Path
+          for p in Path('.').glob('*.html'):
+              p.write_text(p.read_text().replace('<script src="https://cdn.tailwindcss.com"></script>', '<link rel="stylesheet" href="storefront.css">'))
+          PY
+      - name: Check HTML pages and local links
+        run: |
+          python - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          class Check(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.tags=set()
+              def handle_starttag(self,tag,attrs):
+                  self.tags.add(tag)
+                  for k,v in attrs:
+                      if k in ('href','src') and v:
+                          u=urlsplit(v)
+                          if not u.scheme and not u.netloc and u.path:
+                              assert Path(u.path).is_file(), v
+          for p in Path('.').glob('*.html'):
+              c=Check()
+              c.feed(p.read_text())
+              assert {'header','nav','main','footer'} <= c.tags, p
+              print('PASS',p)
+          assert all(Path(p).is_file() for p in ['index.html','catalog.html','product.html','cart.html','checkout.html'])
+          PY
+      - name: Browser and Lighthouse checks
+        run: |
+          npm install --no-save playwright lighthouse
+          npx playwright install --with-deps chromium
+          python -m http.server 3000 > /tmp/storefront-server.log 2>&1 &
+          sleep 3
+          mkdir -p evidence
+          node --input-type=module <<'JS'
+          import {chromium} from 'playwright';
+          const browser=await chromium.launch({args:['--no-sandbox']});
+          for(const width of [375,768,1440]){
+            const page=await browser.newPage({viewport:{width,height:900}});
+            for(const file of ['index','catalog','product','cart','checkout']){
+              const r=await page.goto('http://127.0.0.1:3000/'+file+'.html');
+              if(!r.ok()) throw Error(file+' HTTP '+r.status());
+              await page.waitForTimeout(500);
+              if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)) throw Error(file+' overflow at '+width);
+              await page.screenshot({path:'evidence/'+file+'-'+width+'.png'});
+            }
+            await page.close();
+          }
+          await browser.close();
+          JS
+          export CHROME_PATH=$(node -e "console.log(require('playwright').chromium.executablePath())")
+          npx lighthouse http://127.0.0.1:3000/index.html --chrome-flags="--headless --no-sandbox" --output=json --output=html --output-path=./evidence/lighthouse
+          node -e "const r=require('./evidence/lighthouse.report.json'); console.log('Performance:',r.categories.performance.score*100); if(r.categories.performance.score<0.8) process.exitCode=1"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: storefront-evidence
+          path: evidence/
+  deploy:
+    needs: checks
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile Tailwind CSS for production
+        run: |
+          printf '@tailwind base;\n@tailwind components;\n@tailwind utilities;\n' > /tmp/storefront-tailwind.css
+          npx --yes tailwindcss@3.4.17 -i /tmp/storefront-tailwind.css -o storefront.css --content './*.html' --minify
+          python - <<'PY'
+          from pathlib import Path
+          for p in Path('.').glob('*.html'):
+              p.write_text(p.read_text().replace('<script src="https://cdn.tailwindcss.com"></script>', '<link rel="stylesheet" href="storefront.css">'))
+          PY
+      - uses: actions/configure-pages@v5
+      - run: |
+          mkdir -p public
+          cp *.html storefront.css public/
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: public
+      - uses: actions/deploy-pages@v4
+        id: deployment
