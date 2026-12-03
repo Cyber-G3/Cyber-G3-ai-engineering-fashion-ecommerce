@@ -12,6 +12,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Compile Tailwind CSS for production
+        run: |
+          printf '@tailwind base;\n@tailwind components;\n@tailwind utilities;\n' > /tmp/storefront-tailwind.css
+          npx --yes tailwindcss@3.4.17 -i /tmp/storefront-tailwind.css -o storefront.css --content './*.html' --minify
+          python - <<'PY'
+          from pathlib import Path
+          for p in Path('.').glob('*.html'):
+              p.write_text(p.read_text().replace('<script src="https://cdn.tailwindcss.com"></script>', '<link rel="stylesheet" href="storefront.css">'))
+          PY
       - name: Check HTML pages and local links
         run: |
           python - <<'PY'
@@ -75,10 +84,19 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - name: Compile Tailwind CSS for production
+        run: |
+          printf '@tailwind base;\n@tailwind components;\n@tailwind utilities;\n' > /tmp/storefront-tailwind.css
+          npx --yes tailwindcss@3.4.17 -i /tmp/storefront-tailwind.css -o storefront.css --content './*.html' --minify
+          python - <<'PY'
+          from pathlib import Path
+          for p in Path('.').glob('*.html'):
+              p.write_text(p.read_text().replace('<script src="https://cdn.tailwindcss.com"></script>', '<link rel="stylesheet" href="storefront.css">'))
+          PY
       - uses: actions/configure-pages@v5
       - run: |
           mkdir -p public
-          cp *.html public/
+          cp *.html storefront.css public/
       - uses: actions/upload-pages-artifact@v4
         with:
           path: public
